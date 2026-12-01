@@ -8,14 +8,17 @@
 #include <string.h>
 #include <cstring>
 #include <vector>
+#include <atomic>
+#include <thread>
 
+#include "../headers/gui.h"
 #include "../headers/tx.h"
 
 static const double freq1 = 800e6;
 static const double freq2 = 850e6;
 
-static volatile sig_atomic_t running = 1;
-static void on_sigint(int s) { (void)s; running = 0; }
+static std::atomic<bool> running{true};
+static void on_sigint(int s) { (void)s; running = false; }
 
 SoapySDRDevice *make_device(const char *uri) {
   SoapySDRKwargs args = {0};
@@ -179,6 +182,7 @@ int run(const char *uri, bool is_tx) {
     }
 
     fwrite(rx_buffer, sizeof(int16_t), 2 * (size_t)sr, file);
+    gui_push_samples(rx_buffer, static_cast<size_t>(sr));
     buffers_read++;
   }
 
@@ -200,8 +204,22 @@ int main(int argc, char *argv[]) {
   }
   const char *uri = "usb:6.6.6";
   if (argc > 2) uri = argv[2];
-  if (strcmp(argv[1], "rx") == 0) return run(uri, false);
-  if (strcmp(argv[1], "tx") == 0) return run(uri, true);
-  printf("Ошибка режима работы\n");
-  return 1;
+
+  bool is_tx = false;
+  if (strcmp(argv[1], "tx") == 0) is_tx = true;
+  else if (strcmp(argv[1], "rx") != 0) {
+    printf("Ошибка режима работы\n");
+    return 1;
+  }
+
+  int sdr_rc = 0;
+  std::thread sdr_thread([&]() {
+    sdr_rc = run(uri, is_tx);
+    running = false;
+  });
+
+  gui_run_loop(running);
+
+  if (sdr_thread.joinable()) sdr_thread.join();
+  return sdr_rc;
 }
